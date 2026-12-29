@@ -364,7 +364,7 @@ function createDeviceState(deviceId) {
 
     // Connection
     online: false,
-    lastSeen: Date.now(),
+    lastSeen: null,
 
     // Motion
     motor: "STOP",

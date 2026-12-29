@@ -174,3 +174,112 @@ test('telemetry cannot inject a result or alter the authenticated receipt',async
  await h.request('POST','/status',{headers:device,body:{deviceId:'HP-004',mode:'IDLE',moving:false,commandResult:{accepted:true,stage:'completed'}}});
  assert.equal(h.getDeviceState('HP-004').commandResult,before);
 });
+
+
+// Heartbeat integrity regression tests - 2026-12-29
+
+test('heartbeat R1: new controller has no artificial heartbeat', async () => {
+  const h = harness();
+  const r = await h.request('GET', '/api/device/:deviceId/status', {
+    headers: auth,
+    params: {deviceId: 'HP-004'}
+  });
+  assert.equal(r.code, 200);
+  assert.equal(r.data.online, false);
+  assert.equal(r.data.lastSeen, null);
+  assert.equal(r.data.health.lastHeartbeat, '');
+});
+
+test('heartbeat R1: authenticated telemetry records actual timestamp', async () => {
+  const h = harness();
+  const r = await h.request('POST', '/status', {
+    headers: device,
+    body: {device_id: 'HP-004', mode: 'IDLE', moving: false}
+  });
+  assert.equal(r.code, 200);
+  const s = h.getDeviceState('HP-004');
+  assert.equal(s.online, true);
+  assert.equal(s.lastSeen, 1791650000000);
+});
+
+test('heartbeat R1: repeated status reads cannot create heartbeat', async () => {
+  const h = harness();
+  for (let i = 0; i < 3; i++) {
+    h.tick(5000);
+    const r = await h.request('GET', '/api/device/:deviceId/status', {
+      headers: auth,
+      params: {deviceId: 'HP-004'}
+    });
+    assert.equal(r.code, 200);
+    assert.equal(r.data.lastSeen, null);
+    assert.equal(r.data.health.lastHeartbeat, '');
+  }
+});
+
+test('heartbeat R1: status refresh preserves actual heartbeat', async () => {
+  const h = harness();
+  await h.request('POST', '/status', {
+    headers: device,
+    body: {device_id: 'HP-004', mode: 'IDLE', moving: false}
+  });
+  const original = h.getDeviceState('HP-004').lastSeen;
+  h.tick(5000);
+  const r = await h.request('GET', '/api/device/:deviceId/status', {
+    headers: auth,
+    params: {deviceId: 'HP-004'}
+  });
+  assert.equal(r.code, 200);
+  assert.equal(r.data.lastSeen, original);
+  assert.equal(r.data.health.lastHeartbeat, String(original));
+});
+
+test('heartbeat R1: offline transition preserves last actual heartbeat', async () => {
+  const h = harness();
+  await h.request('POST', '/status', {
+    headers: device,
+    body: {device_id: 'HP-004', mode: 'IDLE', moving: false}
+  });
+  const original = h.getDeviceState('HP-004').lastSeen;
+  h.tick(15001);
+  const s = h.getDeviceState('HP-004');
+  assert.equal(s.online, false);
+  assert.equal(s.lastSeen, original);
+});
+
+test('heartbeat R1: reconnect updates only reporting controller', async () => {
+  const h = harness();
+  await h.request('POST', '/status', {
+    headers: device,
+    body: {device_id: 'HP-004', mode: 'IDLE', moving: false}
+  });
+  const original = h.getDeviceState('HP-004').lastSeen;
+  h.tick(20000);
+  await h.request('POST', '/status', {
+    headers: device,
+    body: {device_id: 'HP-004', mode: 'IDLE', moving: false}
+  });
+  assert.equal(h.getDeviceState('HP-004').online, true);
+  assert.ok(h.getDeviceState('HP-004').lastSeen > original);
+  assert.equal(h.getDeviceState('HP-001').lastSeen, null);
+  assert.equal(h.getDeviceState('HP-002').lastSeen, null);
+  assert.equal(h.getDeviceState('HP-003').lastSeen, null);
+});
+
+test('heartbeat R1: unauthorized telemetry cannot create heartbeat', async () => {
+  const h = harness();
+  const r = await h.request('POST', '/status', {
+    headers: {'x-device-secret': 'wrong'},
+    body: {device_id: 'HP-004', mode: 'IDLE', moving: false}
+  });
+  assert.equal(r.code, 401);
+  assert.equal(h.getDeviceState('HP-004').online, false);
+  assert.equal(h.getDeviceState('HP-004').lastSeen, null);
+});
+
+test('heartbeat R1: fresh backend starts without fabricated timestamps', () => {
+  const h = harness();
+  for (const id of ['HP-001', 'HP-002', 'HP-003', 'HP-004']) {
+    assert.equal(h.getDeviceState(id).online, false);
+    assert.equal(h.getDeviceState(id).lastSeen, null);
+  }
+});
