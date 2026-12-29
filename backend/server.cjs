@@ -91,6 +91,13 @@ const handoverDelivery = process.env.HANDOVER_TRANSPORT_ENABLED === "true" &&
     process.env.HANDOVER_GATES_ENABLED === "true" && process.env.DEVICE_REGISTRY_ENABLED === "true"
   ? require("./handover-delivery.cjs").createHandoverDelivery({supabaseUrl:SUPABASE_URL,
       serviceKey:SUPABASE_SERVICE_ROLE_KEY,fetchImpl:(...args)=>fetch(...args)}) : null;
+const heartbeatPersistence =
+  require("./heartbeat-persistence.cjs").createHeartbeatPersistence({
+    supabaseUrl: SUPABASE_URL,
+    serviceKey: SUPABASE_SERVICE_ROLE_KEY,
+    fetchImpl: (...args) => fetch(...args)
+  });
+
 const factoryRegistry = createFactoryRegistry({
   supabaseUrl: SUPABASE_URL,
   serviceKey: SUPABASE_SERVICE_ROLE_KEY,
@@ -1250,6 +1257,21 @@ app.post("/status", factoryRegistry.requireTelemetryAuth, (req, res) => {
   state.online = true;
   state.lastSeen = Date.now();
 
+  // Persist only credential-verified telemetry for this exact device.
+  // Historical heartbeat storage never controls live connectivity.
+  if (
+    req.verifiedDeviceCredentials === true &&
+    req.deviceId === deviceId
+  ) {
+    state.verifiedLastSeen = state.lastSeen;
+
+    void heartbeatPersistence.record(
+      deviceId,
+      state.lastSeen,
+      true
+    ).catch(() => {});
+  }
+
   // -------------------------------------------------------
   // Only allow ESP32 telemetry to replace motor state
   // when there is no command waiting for delivery.
@@ -1928,7 +1950,7 @@ app.get(
   "/api/device/:deviceId/status",
   requireSupabaseAuth,
   requireDeviceAccess,
-  (req, res) => {
+  async (req, res) => {
     const deviceId =
   typeof req.params.deviceId === "string"
     ? req.params.deviceId.trim()
@@ -1941,6 +1963,42 @@ if (!deviceId) {
 }
 
 const state = getDeviceState(deviceId);
+
+    // Historical heartbeat is informational only.
+    // Never restore it into state.lastSeen or state.online.
+    let historicalHeartbeat = Math.max(
+      state.verifiedLastSeen || 0,
+      state.cachedHistoricalHeartbeat || 0
+    ) || null;
+
+    if (
+      !state.verifiedLastSeen &&
+      !state.historicalReadPending &&
+      (
+        state.historicalReadAttempt == null ||
+        Date.now() - state.historicalReadAttempt >= 60000
+      )
+    ) {
+      state.historicalReadPending = true;
+      state.historicalReadAttempt = Date.now();
+
+      try {
+        const storedHeartbeat =
+          await heartbeatPersistence.read(deviceId);
+
+        state.cachedHistoricalHeartbeat = Math.max(
+          storedHeartbeat || 0,
+          state.cachedHistoricalHeartbeat || 0
+        ) || null;
+      } finally {
+        state.historicalReadPending = false;
+      }
+
+      historicalHeartbeat = Math.max(
+        state.verifiedLastSeen || 0,
+        state.cachedHistoricalHeartbeat || 0
+      ) || null;
+    }
 
     let movement = "STOPPED";
 
@@ -1991,6 +2049,7 @@ const state = getDeviceState(deviceId);
       motor: state.motor,
       status: state.status,
       lastSeen: state.lastSeen,
+      verifiedLastSeen: historicalHeartbeat,
 
       currentPosition:
         state.position || 0,

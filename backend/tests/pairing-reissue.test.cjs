@@ -75,7 +75,7 @@ test('actual server wires the code route once behind device authentication',()=>
  const setup={open(){},status(){},poll(){},acknowledge(){}};
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../server.cjs'),'utf8'),{__filename:'fixture-server.cjs',console:{log(){},error(){},warn(){}},process:{env:{}},Buffer,URL,AbortSignal,fetch(){throw Error('Network forbidden')},setInterval(){},clearInterval(){},setTimeout(){throw Error('Unexpected timer')},require:n=>{
   if(n==='express')return express;if(n==='cors')return ()=>()=>{};if(n==='http')return {createServer:()=>({listen(){}})};if(n==='ws')return WS;if(n==='crypto')return crypto;
-  if(n==='./factory-registry.cjs')return {createFactoryRegistry:()=>registry};if(n==='./setup-access.cjs')return {createSetupAccess:()=>setup};throw Error('Blocked module '+n);
+  if(n==='./heartbeat-persistence.cjs')return {createHeartbeatPersistence:options=>require('../heartbeat-persistence.cjs').createHeartbeatPersistence({...options,fetchImpl:options.fetchImpl,now:()=>Date.now()})};if(n==='./factory-registry.cjs')return {createFactoryRegistry:()=>registry};if(n==='./setup-access.cjs')return {createSetupAccess:()=>setup};throw Error('Blocked module '+n);
  }});
  const matching=routes.filter(r=>r.p==='/api/device/pairing-code');assert.equal(matching.length,1);assert.equal(matching[0].handlers.length,2);assert.equal(matching[0].handlers[0],registry.requirePairingAuth);assert.equal(matching[0].handlers[1],registry.reissue);
 });

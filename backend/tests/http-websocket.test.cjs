@@ -33,7 +33,7 @@ async function start(){
  const context=vm.createContext({...shared,__filename:'local-candidate-server.cjs',require:n=>{
   if(n==='express')return express;if(n==='cors')return cors;if(n==='crypto')return crypto;
   if(n==='./setup-access.cjs')return setupModule.exports;
-  if(n==='./factory-registry.cjs')return reg.exports;if(n==='ws')return WebSocketModule;
+  if(n==='./heartbeat-persistence.cjs')return {createHeartbeatPersistence:options=>require('../heartbeat-persistence.cjs').createHeartbeatPersistence({...options,fetchImpl:options.fetchImpl,now:()=>Date.now()})};if(n==='./factory-registry.cjs')return reg.exports;if(n==='ws')return WebSocketModule;
   if(n==='http')return {createServer:app=>{server=http.createServer(app);server.listen=()=>http.Server.prototype.listen.call(server,0,'127.0.0.1',readyResolve);return server}};
   throw Error('Blocked require '+n);
  }});

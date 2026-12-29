@@ -85,6 +85,11 @@ function createFactoryRegistry({supabaseUrl, serviceKey, anonKey, legacySecrets 
                 accepted = supplied.length > 0 && safeEqual(supplied, legacySecrets[id]);
             }
             if (!accepted) return res.status(401).json({success: false, error: 'Invalid device credentials'});
+            // Legacy compatibility alone is not trusted for durable telemetry.
+            req.verifiedDeviceCredentials = record
+                ? accepted === true
+                : supplied.length > 0 && safeEqual(supplied, legacySecrets[id]);
+
             req.deviceId = id;
             return next();
         } catch {

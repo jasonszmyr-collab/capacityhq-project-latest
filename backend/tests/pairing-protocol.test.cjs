@@ -22,7 +22,7 @@ test('server protects GET capability with the same device-auth middleware',()=>{
  class WS{static OPEN=1;static Server=class{constructor(){this.clients=new Set()}on(){}}}
  const setup={open(){},status(){},poll(){},acknowledge(){}};
  vm.runInNewContext(fs.readFileSync(require('node:path').join(__dirname,'../server.cjs'),'utf8'),{__filename:'synthetic-server.cjs',console:{log(){},error(){},warn(){}},process:{env:{}},Buffer,URL,AbortSignal,fetch(){throw Error('Network forbidden')},setInterval(){},clearInterval(){},setTimeout(){throw Error('Unexpected timer')},require:n=>{
-  if(n==='express')return express;if(n==='cors')return ()=>()=>{};if(n==='http')return {createServer:()=>({listen(){}})};if(n==='ws')return WS;if(n==='crypto')return crypto;if(n==='./factory-registry.cjs')return {createFactoryRegistry:()=>registry};if(n==='./setup-access.cjs')return {createSetupAccess:()=>setup};throw Error(n);
+  if(n==='express')return express;if(n==='cors')return ()=>()=>{};if(n==='http')return {createServer:()=>({listen(){}})};if(n==='ws')return WS;if(n==='crypto')return crypto;if(n==='./heartbeat-persistence.cjs')return {createHeartbeatPersistence:options=>require('../heartbeat-persistence.cjs').createHeartbeatPersistence({...options,fetchImpl:options.fetchImpl,now:()=>Date.now()})};if(n==='./factory-registry.cjs')return {createFactoryRegistry:()=>registry};if(n==='./setup-access.cjs')return {createSetupAccess:()=>setup};throw Error(n);
  }});
  const found=routes.filter(x=>x.p==='/api/device/pairing-protocol');assert.equal(found.length,1);assert.deepEqual(found[0].handlers,[registry.requirePairingAuth,registry.pairingProtocol]);
 });

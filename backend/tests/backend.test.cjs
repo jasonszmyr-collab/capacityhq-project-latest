@@ -30,7 +30,7 @@ function harness(options={}) {
   if(n==='express')return express;if(n==='cors')return ()=>()=>{};
   if(n==='http')return {createServer:()=>({listen(){}})};if(n==='ws')return WS;if(n==='crypto')return crypto;
   if(n==='./setup-access.cjs')return setupModule.exports;
-  if(n==='./factory-registry.cjs')return registry.exports;throw Error('Blocked require '+n);
+  if(n==='./heartbeat-persistence.cjs')return {createHeartbeatPersistence:options=>require('../heartbeat-persistence.cjs').createHeartbeatPersistence({...options,fetchImpl:options.fetchImpl,now:()=>Clock.now()})};if(n==='./factory-registry.cjs')return registry.exports;throw Error('Blocked require '+n);
  }});
  vm.runInContext(fs.readFileSync(path.join(__dirname,'../server.cjs'),'utf8')+'\nthis.inspect={states,commandsByDevice,wss,getDeviceState};',context);
  async function request(method,route,fields={}){
@@ -282,4 +282,159 @@ test('heartbeat R1: fresh backend starts without fabricated timestamps', () => {
     assert.equal(h.getDeviceState(id).online, false);
     assert.equal(h.getDeviceState(id).lastSeen, null);
   }
+});
+
+
+test('heartbeat persistence: restart restores history without restoring online state', async () => {
+  const timestamp = 1791649900000;
+
+  const h = harness({
+    fetch: async (url, init = {}) => {
+      let data;
+
+      if (url.endsWith('/auth/v1/user')) {
+        data = {id:'user-fixture'};
+      } else if (url.includes('/rest/v1/device_users?')) {
+        data = [{device_id:'HP-004',user_id:'user-fixture',role:'admin'}];
+      } else if (url.includes('/rest/v1/devices?')) {
+        data = [{verified_last_seen:new Date(timestamp).toISOString()}];
+      } else {
+        throw Error('Unexpected fixture request');
+      }
+
+      return {ok:true,json:async()=>data};
+    }
+  });
+
+  const r = await h.request('GET','/api/device/:deviceId/status',{
+    headers:auth,
+    params:{deviceId:'HP-004'}
+  });
+
+  assert.equal(r.code,200);
+  assert.equal(r.data.verifiedLastSeen,timestamp);
+  assert.equal(r.data.online,false);
+  assert.equal(r.data.lastSeen,null);
+  assert.equal(h.getDeviceState('HP-004').online,false);
+  assert.equal(h.commandsByDevice.size,0);
+});
+
+test('heartbeat persistence: repeated offline reads are throttled', async () => {
+  const h = harness();
+
+  for (let i=0;i<5;i++) {
+    const r = await h.request('GET','/api/device/:deviceId/status',{
+      headers:auth,
+      params:{deviceId:'HP-004'}
+    });
+
+    assert.equal(r.code,200);
+    assert.equal(r.data.online,false);
+    assert.equal(r.data.verifiedLastSeen,null);
+    h.tick(1000);
+  }
+
+  const reads = h.calls.filter(
+    x=>x.url.includes('/rest/v1/devices?')
+  );
+
+  assert.equal(reads.length,1);
+});
+
+test('heartbeat persistence: unauthorized user cannot retrieve history', async () => {
+  const h = harness({denied:true});
+
+  const r = await h.request('GET','/api/device/:deviceId/status',{
+    headers:auth,
+    params:{deviceId:'HP-004'}
+  });
+
+  assert.equal(r.code,403);
+  assert.equal(h.calls.filter(
+    x=>x.url.includes('/rest/v1/devices?')
+  ).length,0);
+});
+
+test('heartbeat persistence: verified telemetry remains device isolated', async () => {
+  const h = harness();
+
+  const r = await h.request('POST','/status',{
+    headers:device,
+    body:{device_id:'HP-004',mode:'IDLE',moving:false}
+  });
+
+  assert.equal(r.code,200);
+  assert.equal(h.getDeviceState('HP-004').verifiedLastSeen,1791650000000);
+  assert.equal(h.getDeviceState('HP-001').verifiedLastSeen,undefined);
+  assert.equal(h.getDeviceState('HP-002').verifiedLastSeen,undefined);
+  assert.equal(h.getDeviceState('HP-003').verifiedLastSeen,undefined);
+
+  const writes = h.calls.filter(
+    x=>x.url.includes('/rest/v1/devices?') &&
+       x.init.method==='PATCH'
+  );
+
+  assert.equal(writes.length,1);
+  assert.match(writes[0].url,/device_id=eq.HP-004/);
+});
+
+
+test('heartbeat persistence: concurrent reads cannot duplicate database requests', async () => {
+  const timestamp = 1791649900000;
+  let reads = 0;
+  let release;
+  let started;
+
+  const gate = new Promise(resolve=>{release=resolve});
+  const entered = new Promise(resolve=>{started=resolve});
+
+  const h = harness({
+    fetch: async (url, init = {}) => {
+      let data;
+
+      if (url.endsWith('/auth/v1/user')) {
+        data = {id:'user-fixture'};
+      } else if (url.includes('/rest/v1/device_users?')) {
+        data = [{device_id:'HP-004',user_id:'user-fixture',role:'admin'}];
+      } else if (url.includes('/rest/v1/devices?')) {
+        reads++;
+        started();
+        await gate;
+        data = [{verified_last_seen:new Date(timestamp).toISOString()}];
+      } else {
+        throw Error('Unexpected fixture request');
+      }
+
+      return {ok:true,json:async()=>data};
+    }
+  });
+
+  const request = ()=>h.request('GET','/api/device/:deviceId/status',{
+    headers:auth,
+    params:{deviceId:'HP-004'}
+  });
+
+  const first = request();
+  await entered;
+
+  let second;
+
+  try {
+    second = await request();
+    assert.equal(reads,1);
+    assert.equal(second.code,200);
+    assert.equal(second.data.online,false);
+  } finally {
+    release();
+  }
+
+  const result = await first;
+  assert.equal(result.data.verifiedLastSeen,timestamp);
+
+  const cached = await request();
+  assert.equal(cached.data.verifiedLastSeen,timestamp);
+  assert.equal(cached.data.online,false);
+  assert.equal(cached.data.lastSeen,null);
+  assert.equal(reads,1);
+  assert.equal(h.commandsByDevice.size,0);
 });
